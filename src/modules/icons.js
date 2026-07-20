@@ -47,6 +47,7 @@ const PATHS = {
   arrowRight: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>',
   logo: '<path d="M12 2.5 3.5 7v10L12 21.5 20.5 17V7L12 2.5Z"/><path d="M8.5 9.5h7M8.5 12.5h7M8.5 15.5h4.5"/>',
+  palette: '<path d="M12 21a9 9 0 1 1 9-9c0 2.4-1.4 3.5-3 3.5h-1.9c-1.2 0-2 1-1.6 2.1.4 1 .1 2.1-1 2.7-.5.3-1 .7-1.5.7Z"/><circle cx="7.5" cy="11.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="14.8" cy="7.8" r="1"/><circle cx="17" cy="11.5" r="1"/>',
 };
 
 export function icon(name, size = 18, cls = '') {

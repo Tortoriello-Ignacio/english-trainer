@@ -3,7 +3,7 @@
 // funcione tanto con Vite como con un servidor estático (ej: Live Server).
 import { initTheme } from './modules/theme.js';
 import { initNavigation, showView } from './modules/navigation.js';
-import { initTree } from './modules/treeNavigation.js';
+import { initSkillTree } from './modules/skillTree.js';
 import { initProgress } from './modules/progress.js';
 import { initCalendar } from './modules/calendar.js';
 import { initWriting } from './modules/writing.js';
@@ -34,7 +34,7 @@ function boot() {
   initNavigation();
 
   // Views de contenido.
-  initTree();
+  initSkillTree();
   initProgress();
   initCalendar();
   initWriting();
