@@ -11,9 +11,15 @@ import { bus } from './bus.js';
 import { storage } from './storage.js';
 import { TREE_ROOT } from '../data/treeData.js';
 
-const COL_W = 264; // separación horizontal entre niveles
-const ROW_H = 46; // densidad vertical (nodos juntos)
-const PAD = 140; // margen interno del lienzo
+const COL_W = 252; // separación horizontal entre niveles
+const ROW_H = 40; // densidad vertical compacta
+const GRID_ROW = 48; // alto de fila en cuadrículas de hojas
+const GRID_COLS = 2; // hojas terminales agrupadas en 2 columnas
+const GAP_PRIMARY = 1.05; // gap (en slots) entre ramas de primer nivel
+const GAP_SECONDARY = 0.4; // gap entre subgrupos
+const SQUARE_SLOTS = 2.35; // slots que consume un nodo cuadrado colapsado
+const CURVE_K = 0.32; // tensión de las bezier (más cerradas)
+const PAD = 130; // margen interno del lienzo
 const MIN_SCALE = 0.25;
 const MAX_SCALE = 2.5;
 
@@ -35,6 +41,7 @@ let viewEl = null;
 let viewportEl = null;
 let canvasEl = null;
 let svgEl = null;
+let gridLayerEl = null;
 let nodesEl = null;
 let popEl = null;
 
@@ -59,11 +66,19 @@ function chainTo(id) {
   return chain;
 }
 
-// ---------- layout (tidy horizontal) ----------
+// ---------- layout (tidy horizontal compacto) ----------
 const positions = new Map();
+const gridMeta = new Map(); // parentId -> { x, cols, rows, pitch } (hojas en grilla)
+
+// Ancho estimado de un nodo (para pitch de grillas y bbox horizontal).
+function estWidth(node) {
+  if (!parentOf.has(node.id)) return 200; // raíz circular
+  return Math.round(node.label.length * 7.2 + 58);
+}
 
 function layout() {
   positions.clear();
+  gridMeta.clear();
   let slot = 0;
 
   function walk(node) {
@@ -73,20 +88,40 @@ function layout() {
     if (!kids.length) {
       // Los nodos cuadrados (subcategorías colapsadas) son más altos que una
       // fila: consumen más slots para no solaparse verticalmente.
-      const consume = node.children?.length && node.depth >= 2 ? 2.3 : 1;
+      const consume = node.children?.length && node.depth >= 2 ? SQUARE_SLOTS : 1;
       const y = PAD + (slot + (consume - 1) / 2) * ROW_H;
       slot += consume;
       positions.set(node.id, { x, y });
       return y;
     }
+
+    // CUADRÍCULA COMPACTA: los grupos de nodos terminales (≥3 hojas) no se
+    // apilan en columna infinita — se distribuyen en 2 columnas contiguas
+    // al padre, absorbiendo la densidad en horizontal.
+    if (kids.length >= 3 && kids.every((k) => !k.children?.length)) {
+      const pitch = Math.max(...kids.map((k) => estWidth(k))) + 18;
+      const rows = Math.ceil(kids.length / GRID_COLS);
+      const gx = x + COL_W;
+      const yTop = PAD + slot * ROW_H;
+      kids.forEach((k, i) => {
+        const col = i % GRID_COLS;
+        const row = Math.floor(i / GRID_COLS);
+        positions.set(k.id, { x: gx + col * pitch, y: yTop + row * GRID_ROW + GRID_ROW / 2 });
+      });
+      gridMeta.set(node.id, { x: gx, cols: GRID_COLS, rows, pitch });
+      slot += (rows * GRID_ROW) / ROW_H;
+      const y = yTop + (rows * GRID_ROW) / 2;
+      positions.set(node.id, { x, y });
+      return y;
+    }
+
     const ys = [];
     kids.forEach((k, i) => {
       ys.push(walk(k));
       if (i < kids.length - 1) {
-        // Aire entre secciones: gap amplio entre las ramas de primer nivel
-        // y respiro menor entre los subgrupos internos.
-        if (node.depth === 0) slot += 2.2;
-        else if (node.depth === 1) slot += 0.7;
+        // Márgenes verticales reducidos (diseño compacto).
+        if (node.depth === 0) slot += GAP_PRIMARY;
+        else if (node.depth === 1) slot += GAP_SECONDARY;
       }
     });
     const y = (ys[0] + ys[ys.length - 1]) / 2;
@@ -104,9 +139,12 @@ function layout() {
 
   let minY = Infinity;
   let maxY = -Infinity;
-  for (const p of positions.values()) {
+  let maxX = 0;
+  for (const [id, p] of positions) {
     if (p.y < minY) minY = p.y;
     if (p.y > maxY) maxY = p.y;
+    const right = p.x + estWidth(nodesById.get(id));
+    if (right > maxX) maxX = right;
   }
   if (!Number.isFinite(minY)) {
     minY = 0;
@@ -114,15 +152,9 @@ function layout() {
   }
   bboxY0 = minY - PAD;
   bbox = {
-    w: PAD * 2 + (maxVisibleDepth() * COL_W) + 240,
+    w: maxX + PAD,
     h: maxY - minY + PAD * 2,
   };
-}
-
-function maxVisibleDepth() {
-  let max = 0;
-  for (const [id] of positions) max = Math.max(max, nodesById.get(id).depth);
-  return max;
 }
 
 // ---------- construcción del DOM (una sola vez) ----------
@@ -256,6 +288,7 @@ function refresh(staggerParentId = null, pin = null) {
   // Conectores: requieren el ancho real de cada nodo (dos pasadas).
   requestAnimationFrame(() => {
     drawLinks();
+    drawGridBoxes();
     positionPop();
   });
   updatePathClasses();
@@ -278,11 +311,61 @@ function drawLinks() {
     const c = positions.get(cid);
     const pw = nodeEls.get(pid)?.offsetWidth || 160;
     const x1 = p.x + pw + 6;
+
+    // Hojas en cuadrícula: enrutamiento ortogonal — un tronco recto del padre
+    // al contenedor del grupo (evita el cruce de curvas entre columnas).
+    if (gridMeta.has(pid)) {
+      const g = gridMeta.get(pid);
+      el.setAttribute('d', `M ${x1} ${p.y} L ${g.x - 16} ${p.y}`);
+      el.classList.remove('off');
+      continue;
+    }
+
+    // Curvas bezier más cerradas (tensión reducida).
     const x2 = c.x - 6;
-    const mx = (x1 + x2) / 2;
-    el.setAttribute('d', `M ${x1} ${p.y} C ${mx} ${p.y}, ${mx} ${c.y}, ${x2} ${c.y}`);
+    const dx = (x2 - x1) * CURVE_K;
+    el.setAttribute('d', `M ${x1} ${p.y} C ${x1 + dx} ${p.y}, ${x2 - dx} ${c.y}, ${x2} ${c.y}`);
     el.classList.remove('off');
   }
+}
+
+// Contenedores visuales de las cuadrículas de hojas (capa bajo los nodos).
+const gridBoxEls = new Map();
+
+function drawGridBoxes() {
+  const used = new Set();
+  for (const [pid, g] of gridMeta) {
+    if (!isVisible(pid)) continue;
+    const kids = nodesById.get(pid).children || [];
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let maxRight = 0;
+    kids.forEach((k) => {
+      const p = positions.get(k.id);
+      if (!p) return;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+      const w = nodeEls.get(k.id)?.offsetWidth || 150;
+      if (p.x + w > maxRight) maxRight = p.x + w;
+    });
+    if (!Number.isFinite(minY)) continue;
+
+    let box = gridBoxEls.get(pid);
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'leaf-grid-box';
+      gridLayerEl.appendChild(box);
+      gridBoxEls.set(pid, box);
+    }
+    const padX = 13;
+    const padY = 11;
+    const top = minY - GRID_ROW / 2 - padY + 5;
+    box.style.translate = `${g.x - padX}px ${top}px`;
+    box.style.width = `${maxRight - g.x + padX * 2}px`;
+    box.style.height = `${maxY - minY + GRID_ROW + padY * 2 - 10}px`;
+    used.add(pid);
+  }
+  for (const [pid, el] of gridBoxEls) el.classList.toggle('show', used.has(pid));
 }
 
 // ---------- camino iluminado ----------
@@ -305,6 +388,7 @@ function handleNodeClick(id) {
   const node = nodesById.get(id);
   selectedId = id;
   storage.set('skillPath', id);
+  cancelAutoCenter(); // toda nueva interacción invalida el centrado pendiente
 
   if (node.children?.length) {
     // Toggle suave: el contenedor completo del nodo expande/colapsa la rama.
@@ -312,13 +396,33 @@ function handleNodeClick(id) {
     // Se captura la posición actual del nodo ANTES del re-layout para anclarlo.
     const pin = positions.has(id) ? { id, y: positions.get(id).y } : null;
     const willExpand = !expanded.has(id);
+
+    // ACORDEÓN EXCLUSIVO (nivel primario): al expandir una rama principal,
+    // las demás ramas principales abiertas se colapsan automáticamente.
+    // El estado de sus subniveles se conserva en `expanded` para restaurarlo.
+    if (willExpand && node.depth === 1) {
+      for (const otherId of [...expanded]) {
+        const other = nodesById.get(otherId);
+        if (other && other.depth === 1 && otherId !== id) expanded.delete(otherId);
+      }
+    }
+
     if (willExpand) expanded.add(id);
     else expanded.delete(id);
     persistExpanded();
-    // DESACOPLAMIENTO CÁMARA/DOM: refresh() sólo actualiza nodos y conectores.
-    // cam.x / cam.y / cam.scale NO se tocan aquí ni en ninguna función llamada
-    // por un click en nodo — el encuadre del usuario permanece inmutable.
+    // DESACOPLAMIENTO CÁMARA/DOM: refresh() sólo actualiza nodos y conectores;
+    // nunca toca la matriz de transformación de la cámara.
     refresh(willExpand ? id : null, pin);
+
+    // AUTO-CENTRADO: al finalizar la animación de expansión (cascada +
+    // transición), se centra suavemente la sección activa. Sólo translate.
+    if (willExpand) {
+      const cascade = 90 + node.children.length * 85 + 470;
+      pendingCenterTimer = setTimeout(() => {
+        pendingCenterTimer = null;
+        centerOnGroup(id);
+      }, cascade);
+    }
   } else {
     updatePathClasses();
     positionPop();
@@ -336,7 +440,16 @@ function positionPop() {
     return;
   }
   const p = positions.get(node.id);
-  const w = nodeEls.get(node.id)?.offsetWidth || 160;
+  let w = nodeEls.get(node.id)?.offsetWidth || 160;
+  let px = p.x;
+  // Si la hoja vive en una cuadrícula, la ficha se ancla a la derecha del
+  // grupo completo para no tapar la otra columna.
+  const parentId = parentOf.get(node.id);
+  if (parentId && gridMeta.has(parentId)) {
+    const g = gridMeta.get(parentId);
+    px = g.x + g.cols * g.pitch - 18;
+    w = 0;
+  }
   popEl.innerHTML = node.tense
     ? `
     <span class="node-pop-title">${node.label}</span>
@@ -346,7 +459,7 @@ function positionPop() {
     : `
     <span class="node-pop-title">${node.label}</span>
     <p class="node-pop-line" style="margin:0">${node.desc}</p>`;
-  popEl.style.transform = `translate(${p.x + w + 16}px, ${p.y}px) translateY(-50%)`;
+  popEl.style.transform = `translate(${px + w + 16}px, ${p.y}px) translateY(-50%)`;
   popEl.classList.add('open');
 }
 
@@ -465,15 +578,92 @@ function fitToView() {
   fitted = true;
 }
 
-// NOTA DE ARQUITECTURA (control exclusivo del usuario):
-// La cámara (cam.x, cam.y, cam.scale) sólo se modifica desde:
-//   1. fitToView()  — únicamente en el PRIMER render de la home (init) y en
-//      el doble click sobre lienzo VACÍO (re-encuadre intencional; los
-//      dobles clicks sobre nodos están explícitamente excluidos).
-//   2. Drag/pan     — pointermove con puntero presionado.
-//   3. zoomAt()     — rueda del mouse (wheel) y pinch de dos punteros.
-// Ningún click en nodo (expandir, colapsar, seleccionar, "Entrar") invoca,
-// directa ni indirectamente, funciones que recalculen el transform global.
+// NOTA DE ARQUITECTURA (cámara desacoplada del render):
+// refresh() jamás toca cam.x/y/scale. La cámara se modifica desde:
+//   1. fitToView()      — primer render de la home y doble click en lienzo vacío.
+//   2. Drag/pan         — pointermove con puntero presionado.
+//   3. zoomAt()         — rueda del mouse y pinch (el SCALE es territorio
+//                         exclusivo del usuario: jamás cambia solo).
+//   4. centerOnGroup()  — auto-centrado SÓLO de traslación (translate) que se
+//                         dispara al finalizar la animación de expansión y se
+//                         cancela ante cualquier interacción del usuario.
+
+// ---------- auto-centrado post-expansión (translate suave, scale intacto) ----------
+let centerTweenRaf = null;
+let pendingCenterTimer = null;
+
+function cancelAutoCenter() {
+  if (pendingCenterTimer) {
+    clearTimeout(pendingCenterTimer);
+    pendingCenterTimer = null;
+  }
+  if (centerTweenRaf) {
+    cancelAnimationFrame(centerTweenRaf);
+    centerTweenRaf = null;
+  }
+}
+
+function clampXY(x, y) {
+  const vw = viewportEl.clientWidth;
+  const vh = viewportEl.clientHeight;
+  const w = bbox.w * cam.scale;
+  const h = bbox.h * cam.scale;
+  const top = bboxY0 * cam.scale;
+  const keep = 140;
+  return {
+    x: Math.min(vw - keep, Math.max(keep - w, x)),
+    y: Math.min(vh - keep - top, Math.max(keep - top - h, y)),
+  };
+}
+
+function centerOnGroup(id) {
+  if (!positions.has(id) || !document.body.classList.contains('is-home')) return;
+  // Bounding box del grupo recién desplegado: el padre + sus hijos visibles.
+  const ids = [id, ...(expanded.has(id) ? (nodesById.get(id).children || []).map((k) => k.id) : [])];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  ids.forEach((nid) => {
+    const p = positions.get(nid);
+    if (!p) return;
+    const el = nodeEls.get(nid);
+    const w = el?.offsetWidth || 150;
+    const h = el?.offsetHeight || 40;
+    if (p.x < minX) minX = p.x;
+    if (p.x + w > maxX) maxX = p.x + w;
+    if (p.y - h / 2 < minY) minY = p.y - h / 2;
+    if (p.y + h / 2 > maxY) maxY = p.y + h / 2;
+  });
+  if (!Number.isFinite(minX)) return;
+
+  const vw = viewportEl.clientWidth;
+  const vh = viewportEl.clientHeight;
+  const navH = 72;
+  // Sólo traslación: el zoom del usuario permanece intacto.
+  const target = clampXY(
+    vw / 2 - ((minX + maxX) / 2) * cam.scale,
+    navH + (vh - navH) / 2 - ((minY + maxY) / 2) * cam.scale
+  );
+  tweenTranslate(target.x, target.y, 480);
+}
+
+function tweenTranslate(tx, ty, duration) {
+  const fx = cam.x;
+  const fy = cam.y;
+  const t0 = performance.now();
+  const easeOut = (k) => 1 - Math.pow(1 - k, 3);
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / duration);
+    const e = easeOut(k);
+    cam.x = fx + (tx - fx) * e;
+    cam.y = fy + (ty - fy) * e;
+    applyCam();
+    centerTweenRaf = k < 1 ? requestAnimationFrame(step) : null;
+  };
+  if (centerTweenRaf) cancelAnimationFrame(centerTweenRaf);
+  centerTweenRaf = requestAnimationFrame(step);
+}
 
 // ---------- interacción ----------
 function bindEvents() {
@@ -489,6 +679,7 @@ function bindEvents() {
   let pinchStartScale = 1;
 
   viewportEl.addEventListener('pointerdown', (e) => {
+    cancelAutoCenter(); // el usuario retoma el control de la traslación
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 2) {
       // Entra en modo pinch: se cancela el pan/click.
@@ -558,6 +749,7 @@ function bindEvents() {
     'wheel',
     (e) => {
       e.preventDefault();
+      cancelAutoCenter();
       const intensity = e.ctrlKey ? 0.008 : 0.0016;
       const factor = Math.exp(-e.deltaY * intensity);
       zoomAt(e.clientX, e.clientY, cam.scale * factor);
@@ -606,6 +798,7 @@ export function initSkillTree() {
       <div class="bg-veil" aria-hidden="true"></div>
       <div class="tree-canvas">
         <svg class="tree-svg" aria-hidden="true"></svg>
+        <div class="tree-gridboxes" aria-hidden="true"></div>
         <div class="tree-nodes"></div>
         <aside class="node-pop" aria-live="polite"></aside>
       </div>
@@ -615,6 +808,7 @@ export function initSkillTree() {
   viewportEl = viewEl.querySelector('.tree-viewport');
   canvasEl = viewEl.querySelector('.tree-canvas');
   svgEl = viewEl.querySelector('.tree-svg');
+  gridLayerEl = viewEl.querySelector('.tree-gridboxes');
   nodesEl = viewEl.querySelector('.tree-nodes');
   popEl = viewEl.querySelector('.node-pop');
 
