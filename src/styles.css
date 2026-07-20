@@ -296,6 +296,38 @@ button { font-family: inherit; }
 
 .tree-nodes { position: absolute; inset: 0; }
 
+/* Botón "Desplegar todo" anclado bajo el nodo raíz (viaja con el lienzo) */
+.tree-expand-all {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 4;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: var(--node);
+  border: 1px solid rgba(var(--accent-rgb), 0.35);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1.5;
+  padding: 8px 16px;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: var(--elev);
+  transition: translate 0.45s var(--ease), color 0.2s, border-color 0.2s,
+    background 0.2s, box-shadow 0.3s var(--ease);
+}
+.tree-expand-all:hover {
+  color: var(--text);
+  border-color: var(--accent);
+  background: var(--node-raised);
+  box-shadow: var(--elev-hover), 0 0 18px -4px rgba(var(--accent-rgb), 0.5);
+}
+.tree-expand-all .icon { color: var(--accent); }
+
 .tnode {
   position: absolute;
   top: 0;

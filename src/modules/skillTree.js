@@ -44,6 +44,7 @@ let svgEl = null;
 let gridLayerEl = null;
 let nodesEl = null;
 let popEl = null;
+let expandAllEl = null;
 
 // ---------- índice ----------
 function indexTree(node, parent = null, depth = 0) {
@@ -292,6 +293,7 @@ function refresh(staggerParentId = null, pin = null) {
     positionPop();
   });
   updatePathClasses();
+  updateExpandAllBtn();
 }
 
 function nearestVisibleAncestor(id) {
@@ -648,9 +650,10 @@ function centerOnGroup(id) {
   tweenTranslate(target.x, target.y, 480);
 }
 
-function tweenTranslate(tx, ty, duration) {
+function tweenCam(tx, ty, ts, duration) {
   const fx = cam.x;
   const fy = cam.y;
+  const fs = cam.scale;
   const t0 = performance.now();
   const easeOut = (k) => 1 - Math.pow(1 - k, 3);
   const step = (now) => {
@@ -658,11 +661,53 @@ function tweenTranslate(tx, ty, duration) {
     const e = easeOut(k);
     cam.x = fx + (tx - fx) * e;
     cam.y = fy + (ty - fy) * e;
+    cam.scale = fs + (ts - fs) * e;
     applyCam();
     centerTweenRaf = k < 1 ? requestAnimationFrame(step) : null;
   };
   if (centerTweenRaf) cancelAnimationFrame(centerTweenRaf);
   centerTweenRaf = requestAnimationFrame(step);
+}
+
+// El auto-centrado post-expansión sólo traslada (scale intacto).
+function tweenTranslate(tx, ty, duration) {
+  tweenCam(tx, ty, cam.scale, duration);
+}
+
+// ---------- desplegar / colapsar árbol completo ----------
+function isAllExpanded() {
+  for (const n of nodesById.values()) {
+    if (n.children?.length && !expanded.has(n.id)) return false;
+  }
+  return true;
+}
+
+function updateExpandAllBtn() {
+  if (!expandAllEl) return;
+  const all = isAllExpanded();
+  expandAllEl.innerHTML = `${icon(all ? 'minus' : 'layers', 14)}<span>${all ? 'Colapsar todo' : 'Desplegar todo'}</span>`;
+  expandAllEl.title = all ? 'Colapsar todas las ramificaciones' : 'Desplegar todo el árbol';
+  const p = positions.get(TREE_ROOT.id);
+  if (p) expandAllEl.style.translate = `${p.x + 100}px ${p.y + 130}px`;
+}
+
+function toggleExpandAll() {
+  cancelAutoCenter();
+  // Anclaje en la raíz para que el despliegue masivo no salte.
+  const pin = positions.has(TREE_ROOT.id) ? { id: TREE_ROOT.id, y: positions.get(TREE_ROOT.id).y } : null;
+  if (isAllExpanded()) {
+    expanded.clear();
+  } else {
+    for (const n of nodesById.values()) {
+      if (n.children?.length) expanded.add(n.id);
+    }
+  }
+  persistExpanded();
+  refresh(null, pin);
+  updateExpandAllBtn();
+  // Encuadre completo suave: acción explícita del usuario (como el doble click).
+  const t = fitTargets();
+  if (t) tweenCam(t.x, t.y, t.s, 560);
 }
 
 // ---------- interacción ----------
@@ -729,8 +774,11 @@ function bindEvents() {
     dragging = false;
     viewportEl.classList.remove('grabbing');
     if (!moved && downTarget) {
-      const enter = downTarget.closest('[data-enter]');
-      if (enter) {
+      const expandAllHit = downTarget.closest('[data-expand-all]');
+      const enter = !expandAllHit && downTarget.closest('[data-enter]');
+      if (expandAllHit) {
+        toggleExpandAll();
+      } else if (enter) {
         // Acceso directo al módulo desde el indicador contextual del nodo.
         showView(enter.dataset.enter);
       } else {
@@ -800,6 +848,7 @@ export function initSkillTree() {
         <svg class="tree-svg" aria-hidden="true"></svg>
         <div class="tree-gridboxes" aria-hidden="true"></div>
         <div class="tree-nodes"></div>
+        <button class="tree-expand-all" data-expand-all type="button"></button>
         <aside class="node-pop" aria-live="polite"></aside>
       </div>
       <p class="tree-hint">Hacé click en Study Core para desplegar el mapa · arrastrá para moverte · rueda del mouse para zoom</p>
@@ -811,6 +860,7 @@ export function initSkillTree() {
   gridLayerEl = viewEl.querySelector('.tree-gridboxes');
   nodesEl = viewEl.querySelector('.tree-nodes');
   popEl = viewEl.querySelector('.node-pop');
+  expandAllEl = viewEl.querySelector('.tree-expand-all');
 
   buildDom();
   refresh();
